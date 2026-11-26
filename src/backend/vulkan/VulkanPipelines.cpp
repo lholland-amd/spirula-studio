@@ -293,12 +293,15 @@ VkPipeline get_pipeline(const std::string& blob_name, const SpecList& spec,
 
 }  // namespace
 
-FloatAdd resolve_float_add(const char* entry_name, FloatAdd fadd) {
+FloatAdd resolve_float_add(const char* entry_name, FloatAdd fadd,
+                           double work) {
     if (!Context::get().caps().float32_atomic_add) return FloatAdd::Cas;
-    if (fadd == FloatAdd::Auto)
-        return prefers_cas_float_add(entry_name) ? FloatAdd::Cas
-                                                 : FloatAdd::Native;
-    return fadd;
+    if (fadd != FloatAdd::Auto) return fadd;
+    return choose_float_add(entry_name,
+                            prefers_cas_float_add(entry_name)
+                                ? FloatAdd::Cas
+                                : FloatAdd::Native,
+                            work);
 }
 
 bool supports_workgroup_size(const char* entry_name, uint32_t threads) {
@@ -334,8 +337,8 @@ bool record_dispatch(Stream stream, const char* entry_name,
 
     uint32_t push_size = (params_size + 3u) / 4u * 4u;
     VkPipelineLayout layout = VK_NULL_HANDLE;
-    const bool native =
-        resolve_float_add(entry_name, fadd) == FloatAdd::Native;
+    fadd = resolve_float_add(entry_name, fadd);
+    const bool native = fadd == FloatAdd::Native;
     VkPipeline pipeline = get_pipeline(entry_name, spec, push_size,
                                        base != nullptr, native, &layout);
     if (pipeline == VK_NULL_HANDLE) return false;
@@ -359,11 +362,13 @@ bool record_dispatch(Stream stream, const char* entry_name,
     }
     int ts = gpu_ts_begin(cb, entry_name);  // GPU-timestamp timing (profile)
     const int dt = dispatch_ts_begin(cb, entry_name);
+    const int ft = float_add_ts_begin(cb, entry_name, fadd);
     if (base)
         vkCmdDispatchBase(cb, base[0], base[1], base[2], groups_x, groups_y,
                           groups_z);
     else
         vkCmdDispatch(cb, groups_x, groups_y, groups_z);
+    float_add_ts_end(cb, ft, s, base, groups_x, groups_y, groups_z);
     dispatch_ts_end(cb, dt);
     gpu_ts_end(cb, ts);
     stream_barrier(cb);

@@ -54,7 +54,8 @@ bool dispatch_budgeted(Stream stream, const char* entry_name,
                         groups_z, params, params_size);
     Context& ctx = Context::get();
     // One variant for every range; each has its own rate.
-    const FloatAdd fadd = resolve_float_add(entry_name, FloatAdd::Auto);
+    if (!(work > 0)) work = (double)groups_x * groups_y * groups_z;
+    const FloatAdd fadd = resolve_float_add(entry_name, FloatAdd::Auto, work);
     const char* variant =
         fadd == FloatAdd::Cas && ctx.caps().float32_atomic_add ? "|cas" : "";
     const std::string entry_key = entry_name + std::string(variant);
@@ -67,7 +68,6 @@ bool dispatch_budgeted(Stream stream, const char* entry_name,
                      : groups_y >= groups_z                       ? 1
                                                                   : 2;
     const uint32_t n = grid[axis];
-    if (!(work > 0)) work = (double)groups_x * groups_y * groups_z;
     const double per_slice = work / n;
     const double target = b.budget.target();
 

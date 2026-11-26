@@ -73,6 +73,8 @@ public:
     // spin-polls vkGetSemaphoreCounterValue briefly before falling back to
     // the (slower) blocking vkWaitSemaphores.
     bool wait(uint64_t value);
+    // Whether the timeline has passed `value`, without waiting.
+    bool reached(uint64_t value);
 
     // Last value handed out by submit(). wait(last_submitted()) is a full
     // device sync for work submitted through this context.

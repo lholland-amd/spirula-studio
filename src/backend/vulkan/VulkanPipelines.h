@@ -38,8 +38,20 @@ struct SpecList {
 // be live at once. Auto: the per-launch choice (resolve_float_add).
 enum class FloatAdd : uint8_t { Auto, Cas, Native };
 
-// Cas or Native for one launch of `entry`; Native only where the device has it.
-FloatAdd resolve_float_add(const char* entry_name, FloatAdd fadd);
+// Cas or Native for one launch of `entry`; Native only where the device has
+// it. Auto starts a launch; `work` is its dispatch_budgeted size, if any.
+FloatAdd resolve_float_add(const char* entry_name, FloatAdd fadd,
+                           double work = 0);
+
+// FloatAddChoice.cpp: the Auto choice from the static `prior`, and the
+// timestamp pair of each dispatch recorded under the launch it starts.
+FloatAdd choose_float_add(const char* entry_name, FloatAdd prior, double work);
+int float_add_ts_begin(VkCommandBuffer cb, const char* entry_name,
+                       FloatAdd fadd);
+void float_add_ts_end(VkCommandBuffer cb, int handle, StreamImpl* s,
+                      const uint32_t* base, uint32_t gx, uint32_t gy,
+                      uint32_t gz);
+void float_add_shutdown();
 
 // Includes the pinned subgroup limit for a one-dimensional workgroup.
 bool supports_workgroup_size(const char* entry_name, uint32_t threads);
