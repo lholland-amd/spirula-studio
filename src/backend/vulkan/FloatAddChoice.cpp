@@ -1,14 +1,15 @@
 // Per-launch CAS / native float-add choice for the entries where the faster
-// variant depends on the device, and the GPU timing that will drive it.
+// variant depends on the device (FloatAddSelector.h), and its GPU timing.
 // A launch is one Auto resolve plus every dispatch recorded under it (a
 // budgeted launch may be several ranges in several submissions): one
 // timestamp pair per dispatch, summed, read once the timeline has passed it.
 //
-// SS_VK_FLOAT_ADD=alt|cas|native: alternate per launch, or pin, these entries
-// (SS_VK_NATIVE_ATOMICS=0/1 still pins every entry and wins).
+// SS_VK_FLOAT_ADD=auto (selector) | fixed (device list) | alt | cas | native;
+// SS_VK_NATIVE_ATOMICS=0/1 pins every entry and wins.
 // SS_VK_FLOAT_ADD_LOG=<csv>: one row per timed launch, summary at exit.
 
 #include "backend/vulkan/VulkanPipelines.h"
+#include "backend/vulkan/FloatAddSelector.h"
 
 #include "core/Env.h"
 
@@ -33,11 +34,12 @@ constexpr const char* kCandidates[] = {
 constexpr int kNumCandidates = 3;
 constexpr uint32_t kPairs = 1024;  // a split launch takes one per range
 
-enum class Mode { Fixed, Alternate, Cas, Native };
+enum class Mode { Select, Fixed, Alternate, Cas, Native };
 
 struct Launch {
     uint64_t index = 0;
     FloatAdd fadd = FloatAdd::Cas;
+    FloatAddKey key;
     double work = 0;
     std::vector<uint32_t> pairs;
     uint32_t extent[3] = {0, 0, 0};  // grid, from the ranges seen
@@ -58,19 +60,21 @@ struct EntryState {
 
 struct State {
     std::mutex mu;
-    Mode mode = Mode::Fixed;
+    Mode mode = Mode::Select;
     bool pinned_all = false;  // SS_VK_NATIVE_ATOMICS
     FILE* log = nullptr;
     VkQueryPool pool = VK_NULL_HANDLE;
     std::vector<uint32_t> free_pairs;
     EntryState entries[kNumCandidates];
+    FloatAddBandit bandit = make_float_add_bandit();
 };
 
 State& state() {
     static State* s = [] {
         State* st = new State();  // leaked: runtime_shutdown tears it down
         if (const char* m = spirula::env("VK_FLOAT_ADD")) {
-            if (!std::strcmp(m, "alt")) st->mode = Mode::Alternate;
+            if (!std::strcmp(m, "fixed")) st->mode = Mode::Fixed;
+            else if (!std::strcmp(m, "alt")) st->mode = Mode::Alternate;
             else if (!std::strcmp(m, "cas")) st->mode = Mode::Cas;
             else if (!std::strcmp(m, "native")) st->mode = Mode::Native;
         }
@@ -79,7 +83,7 @@ State& state() {
             st->log = std::fopen(path, "w");
             if (st->log)
                 std::fprintf(st->log, "entry,launch,variant,gx,gy,gz,work,"
-                                      "ranges,gpu_ms\n");
+                                      "ranges,size_class,gpu_ms\n");
             else
                 std::fprintf(stderr, "[spirula-vk] cannot write %s\n", path);
         }
@@ -95,7 +99,8 @@ int candidate_index(const char* entry) {
 }
 
 bool timing_on(State& st) {
-    return st.log != nullptr && Context::get().caps().timestamps;
+    return (st.log || st.mode == Mode::Select) &&
+           Context::get().caps().timestamps;
 }
 
 bool ensure_pool(State& st) {
@@ -140,14 +145,17 @@ bool try_read(State& st, int idx, Launch& l) {
         ms += (double)(ts[1] - ts[0]) * ms_per_tick;
     }
     if (ok) {
-        const int v = l.fadd == FloatAdd::Native ? 1 : 0;
+        const int v = l.fadd == FloatAdd::Native ? kArmNative : kArmCas;
         EntryState& e = st.entries[idx];
         e.ms[v] += ms;
         e.n[v]++;
-        std::fprintf(st.log, "%s,%llu,%s,%u,%u,%u,%.0f,%zu,%.6f\n",
-                     kCandidates[idx], (unsigned long long)l.index,
-                     v ? "native" : "cas", l.extent[0], l.extent[1],
-                     l.extent[2], l.work, l.pairs.size(), ms);
+        if (st.mode == Mode::Select) st.bandit.update(l.key, v, ms);
+        if (st.log)
+            std::fprintf(st.log, "%s,%llu,%s,%u,%u,%u,%.0f,%zu,%d,%.6f\n",
+                         kCandidates[idx], (unsigned long long)l.index,
+                         v ? "native" : "cas", l.extent[0], l.extent[1],
+                         l.extent[2], l.work, l.pairs.size(),
+                         l.key.size_class, ms);
     }
     release(st, l);
     return true;
@@ -166,21 +174,28 @@ void harvest(State& st, int idx) {
         q.pop_front();
         wrote = true;
     }
-    if (wrote) std::fflush(st.log);
+    if (wrote && st.log) std::fflush(st.log);
 }
 
 }  // namespace
 
 FloatAdd choose_float_add(const char* entry_name, FloatAdd prior,
-                          double work) {
+                          uint64_t groups, double work) {
     const int idx = candidate_index(entry_name);
     if (idx < 0) return prior;
     State& st = state();
     if (st.pinned_all) return prior;
     std::lock_guard<std::mutex> lock(st.mu);
     EntryState& e = st.entries[idx];
+    const bool timed = timing_on(st);
+    const FloatAddKey key{idx, float_add_size_class(groups)};
     FloatAdd fadd = prior;
     switch (st.mode) {
+        case Mode::Select:
+            if (timed)
+                fadd = st.bandit.sample(key) == kArmNative ? FloatAdd::Native
+                                                           : FloatAdd::Cas;
+            break;
         case Mode::Fixed: break;
         case Mode::Cas: fadd = FloatAdd::Cas; break;
         case Mode::Native: fadd = FloatAdd::Native; break;
@@ -190,11 +205,12 @@ FloatAdd choose_float_add(const char* entry_name, FloatAdd prior,
                                               : FloatAdd::Cas;
             break;
     }
-    if (timing_on(st)) {
+    if (timed) {
         close_launch(e);
         harvest(st, idx);
         e.cur.index = e.launches;
         e.cur.fadd = fadd;
+        e.cur.key = key;
         e.cur.work = work;
         e.open = true;
     }
@@ -249,6 +265,18 @@ void float_add_shutdown() {
             close_launch(st.entries[i]);
             harvest(st, i);
         }
+        st.bandit.for_each_key([](const FloatAddKey& k,
+                                  const std::vector<FloatAddBandit::Stat>& a,
+                                  int best) {
+            std::fprintf(stderr,
+                         "[spirula-vk] float add select %s class %d: cas "
+                         "%.4f ms (n %.0f), native %.4f ms (n %.0f) -> %s\n",
+                         kCandidates[k.entry], k.size_class, a[0].mean(),
+                         a[0].count, a[1].mean(), a[1].count,
+                         best == kArmNative ? "native"
+                         : best == kArmCas  ? "cas"
+                                            : "-");
+        });
         std::fprintf(stderr, "[spirula-vk] float add, mean GPU ms per launch "
                              "(cas | native):\n");
         for (int i = 0; i < kNumCandidates; i++) {

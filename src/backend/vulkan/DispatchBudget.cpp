@@ -55,7 +55,9 @@ bool dispatch_budgeted(Stream stream, const char* entry_name,
     Context& ctx = Context::get();
     // One variant for every range; each has its own rate.
     if (!(work > 0)) work = (double)groups_x * groups_y * groups_z;
-    const FloatAdd fadd = resolve_float_add(entry_name, FloatAdd::Auto, work);
+    const FloatAdd fadd = resolve_float_add(
+        entry_name, FloatAdd::Auto, (uint64_t)groups_x * groups_y * groups_z,
+        work);
     const char* variant =
         fadd == FloatAdd::Cas && ctx.caps().float32_atomic_add ? "|cas" : "";
     const std::string entry_key = entry_name + std::string(variant);

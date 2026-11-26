@@ -39,13 +39,14 @@ struct SpecList {
 enum class FloatAdd : uint8_t { Auto, Cas, Native };
 
 // Cas or Native for one launch of `entry`; Native only where the device has
-// it. Auto starts a launch; `work` is its dispatch_budgeted size, if any.
+// it. Auto starts a launch of `groups` workgroups (dispatch_budgeted `work`).
 FloatAdd resolve_float_add(const char* entry_name, FloatAdd fadd,
-                           double work = 0);
+                           uint64_t groups = 0, double work = 0);
 
 // FloatAddChoice.cpp: the Auto choice from the static `prior`, and the
 // timestamp pair of each dispatch recorded under the launch it starts.
-FloatAdd choose_float_add(const char* entry_name, FloatAdd prior, double work);
+FloatAdd choose_float_add(const char* entry_name, FloatAdd prior,
+                          uint64_t groups, double work);
 int float_add_ts_begin(VkCommandBuffer cb, const char* entry_name,
                        FloatAdd fadd);
 void float_add_ts_end(VkCommandBuffer cb, int handle, StreamImpl* s,

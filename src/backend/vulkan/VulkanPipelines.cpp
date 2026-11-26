@@ -294,14 +294,14 @@ VkPipeline get_pipeline(const std::string& blob_name, const SpecList& spec,
 }  // namespace
 
 FloatAdd resolve_float_add(const char* entry_name, FloatAdd fadd,
-                           double work) {
+                           uint64_t groups, double work) {
     if (!Context::get().caps().float32_atomic_add) return FloatAdd::Cas;
     if (fadd != FloatAdd::Auto) return fadd;
     return choose_float_add(entry_name,
                             prefers_cas_float_add(entry_name)
                                 ? FloatAdd::Cas
                                 : FloatAdd::Native,
-                            work);
+                            groups, work);
 }
 
 bool supports_workgroup_size(const char* entry_name, uint32_t threads) {
@@ -337,7 +337,8 @@ bool record_dispatch(Stream stream, const char* entry_name,
 
     uint32_t push_size = (params_size + 3u) / 4u * 4u;
     VkPipelineLayout layout = VK_NULL_HANDLE;
-    fadd = resolve_float_add(entry_name, fadd);
+    fadd = resolve_float_add(entry_name, fadd,
+                             (uint64_t)groups_x * groups_y * groups_z);
     const bool native = fadd == FloatAdd::Native;
     VkPipeline pipeline = get_pipeline(entry_name, spec, push_size,
                                        base != nullptr, native, &layout);
