@@ -34,6 +34,13 @@ struct SpecList {
     }
 };
 
+// Which blob a launch of an entry with a ".atomicadd" variant uses; both can
+// be live at once. Auto: the per-launch choice (resolve_float_add).
+enum class FloatAdd : uint8_t { Auto, Cas, Native };
+
+// Cas or Native for one launch of `entry`; Native only where the device has it.
+FloatAdd resolve_float_add(const char* entry_name, FloatAdd fadd);
+
 // Includes the pinned subgroup limit for a one-dimensional workgroup.
 bool supports_workgroup_size(const char* entry_name, uint32_t threads);
 
@@ -45,14 +52,15 @@ bool supports_workgroup_size(const char* entry_name, uint32_t threads);
 // limit; larger param structs go behind a pushed device address instead.
 bool dispatch(Stream stream, const char* entry_name, const SpecList& spec,
               uint32_t groups_x, uint32_t groups_y, uint32_t groups_z,
-              const void* params, uint32_t params_size);
+              const void* params, uint32_t params_size,
+              FloatAdd fadd = FloatAdd::Auto);
 
 // Workgroups [base, base + count) of a grid, through vkCmdDispatchBase: the
 // kernel sees SV_GroupID with the base added, so it needs no change.
 bool dispatch_range(Stream stream, const char* entry_name,
                     const SpecList& spec, const uint32_t base[3],
                     const uint32_t count[3], const void* params,
-                    uint32_t params_size);
+                    uint32_t params_size, FloatAdd fadd = FloatAdd::Auto);
 
 // dispatch() split along its longest axis into submissions of about
 // core/SubmitBudget.h's target; its workgroups must be independent. `work` is
